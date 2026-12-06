@@ -1,0 +1,77 @@
+[
+  {
+    "file": "synthetic_cbc_report.png",
+    "document_type": "report",
+    "expected_text": "SYNTHETIC TEST SAMPLE NOT REAL PATIENT DATA Hemoglobin 9.8 g/dL WBC Count 7200 cells/uL Platelets 240000 /uL Glucose Fasting 108 mg/dL",
+    "expected_tests": [
+      {
+        "test_name": "Hemoglobin",
+        "value": 9.8,
+        "unit": "g/dL"
+      },
+      {
+        "test_name": "WBC Count",
+        "value": 7200.0,
+        "unit": "cells/uL"
+      },
+      {
+        "test_name": "Platelets",
+        "value": 240000.0,
+        "unit": "/uL"
+      },
+      {
+        "test_name": "Glucose (Fasting)",
+        "value": 108.0,
+        "unit": "mg/dL"
+      }
+    ],
+    "expected_medicines": [],
+    "expected_null_fields": []
+  },
+  {
+    "file": "synthetic_prescription.png",
+    "document_type": "prescription",
+    "expected_text": "Tab. Paracetamol 500 mg 1 tab twice daily 5 days Tab. Amoxicillin",
+    "expected_tests": [],
+    "expected_medicines": [
+      {
+        "medicine_name": "Tab. Paracetamol",
+        "dosage": "500 mg"
+      },
+      {
+        "medicine_name": "Tab. Amoxicillin",
+        "dosage": null
+      }
+    ],
+    "expected_null_fields": [
+      "medicines[1].dosage"
+    ]
+  },
+  {
+    "file": "synthetic_diagram.png",
+    "document_type": "diagram",
+    "expected_text": "Lungs O2 Uptake Heart Pump Body Tissues Return Venous Flow",
+    "expected_tests": [],
+    "expected_medicines": [],
+    "expected_null_fields": []
+  },
+  {
+    "file": "synthetic_multipage_report.pdf",
+    "document_type": "report",
+    "expected_text": "Hemoglobin 13.4 g/dL Vitamin D 22 ng/mL",
+    "expected_tests": [
+      {
+        "test_name": "Hemoglobin",
+        "value": 13.4,
+        "unit": "g/dL"
+      },
+      {
+        "test_name": "Vitamin D",
+        "value": 22.0,
+        "unit": "ng/mL"
+      }
+    ],
+    "expected_medicines": [],
+    "expected_null_fields": []
+  }
+]

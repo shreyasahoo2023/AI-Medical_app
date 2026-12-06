@@ -1,0 +1,20 @@
+# Auto-configuration when Netlify deploys from repository root (Base directory left blank)
+[build]
+  command = "npm --prefix ai-medical install && npm --prefix ai-medical run build"
+  publish = "ai-medical/dist"
+
+[build.environment]
+  NODE_VERSION = "22"
+  VITE_API_URL = "https://ai-medical-app-7kqn.onrender.com"
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    X-Frame-Options = "DENY"
+    Referrer-Policy = "strict-origin-when-cross-origin"
