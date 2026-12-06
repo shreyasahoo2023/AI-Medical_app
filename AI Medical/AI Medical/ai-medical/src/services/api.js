@@ -37,17 +37,22 @@ function getGuestSessionId() {
 }
 
 export function getApiBaseUrl() {
+  // Production: Always use the correct Render backend
+  if (typeof window !== "undefined") {
+    const host = window.location.hostname;
+
+    if (host && host !== "localhost" && host !== "127.0.0.1") {
+      return "https://ai-medical-app-iygt.onrender.com";
+    }
+  }
+
+  // Local development
   const configured = import.meta.env?.VITE_API_URL;
+
   if (configured) {
     return configured.replace(/\/+$/, "");
   }
 
-  if (typeof window !== "undefined") {
-    const host = window.location.hostname;
-    if (host && host !== "localhost" && host !== "127.0.0.1") {
-      return PROD_RENDER_API_BASE;
-    }
-  }
   return LOCAL_API_BASE;
 }
 
