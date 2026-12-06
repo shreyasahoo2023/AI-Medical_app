@@ -5,7 +5,7 @@
  */
 
 const LOCAL_API_BASE = "http://127.0.0.1:8000";
-const PROD_RENDER_API_BASE = "https://ai-medical-app-7kqn.onrender.com";
+const PROD_RENDER_API_BASE = "https://ai-medical-app-iygt.onrender.com";
 const GUEST_SESSION_STORAGE_KEY = "ai-medical-guest-session";
 
 export const DEFAULT_VISION_PROVIDER = "gemini";
