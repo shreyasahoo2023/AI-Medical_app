@@ -1,7 +1,7 @@
 # Auto-configuration when Netlify deploys from repository root (Base directory left blank)
 [build]
-  command = "npm --prefix ai-medical install && npm --prefix ai-medical run build"
-  publish = "ai-medical/dist"
+  command = "npm --prefix 'AI Medical/AI Medical/ai-medical' install && npm --prefix 'AI Medical/AI Medical/ai-medical' run build"
+  publish = "AI Medical/AI Medical/ai-medical/dist"
 
 [build.environment]
   NODE_VERSION = "22"
