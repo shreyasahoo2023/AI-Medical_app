@@ -6,6 +6,8 @@ from pydantic import BaseModel, Field
 
 from app.schemas.analysis import AnalysisResultResponse
 
+DrawingTTSLanguage = Literal["en", "hi", "bn", "or"]
+
 VoiceSegmentCategory = Literal[
     "overview",
     "document",
@@ -102,3 +104,10 @@ class VoiceTranscribeResponse(BaseModel):
     transcript: str
     language: str
     confidence_note: str | None = None
+
+
+class DrawingSpeechSynthesisRequest(BaseModel):
+    """Validated request for the drawing analyzer's server-side Indic TTS fallback."""
+
+    text: str = Field(min_length=1, max_length=12000)
+    language: DrawingTTSLanguage

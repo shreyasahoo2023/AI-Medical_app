@@ -1,7 +1,10 @@
 """Google Gemini Vision adapter for structured visual and text generation."""
 
 import asyncio
+import hashlib
 import json
+import threading
+import time
 from abc import ABC, abstractmethod
 from typing import TypeVar
 
@@ -15,6 +18,9 @@ from app.core.logging import get_logger
 
 SchemaT = TypeVar("SchemaT", bound=BaseModel)
 logger = get_logger("ai_medical.vision")
+_MODEL_CACHE_TTL_SECONDS = 300
+_MODEL_CACHE: dict[str, tuple[float, tuple[str, ...]]] = {}
+_MODEL_CACHE_LOCK = threading.Lock()
 
 
 class ProviderNotConfiguredError(RuntimeError):
@@ -23,6 +29,10 @@ class ProviderNotConfiguredError(RuntimeError):
 
 class ProviderExecutionError(RuntimeError):
     """Raised when a Gemini request fails or times out."""
+
+
+class ProviderRateLimitError(ProviderExecutionError):
+    """Raised when all configured Gemini keys are rate-limited."""
 
 
 class BaseVisionProvider(ABC):
@@ -58,15 +68,11 @@ class GeminiVisionProvider(BaseVisionProvider):
     """Google GenAI SDK provider. No OCR engine or non-Gemini fallback is used."""
 
     provider_name = "gemini"
-    _FALLBACK_MODELS = (
-        "gemini-3.5-flash-lite",
-        "gemini-3.1-flash-lite",
-        "gemini-3.8-flash",
-    )
 
     def __init__(self, settings: Settings) -> None:
         self._api_keys = settings.gemini_key_pool
-        self.model_name = settings.vision_model
+        self._configured_model = settings.vision_model.strip()
+        self.model_name = self._configured_model or "auto (available Gemini Flash model)"
         self.last_used_provider = self.provider_name
         self.last_used_model = self.model_name
         self._timeout = float(settings.vision_timeout_seconds)
@@ -74,8 +80,53 @@ class GeminiVisionProvider(BaseVisionProvider):
     def is_configured(self) -> bool:
         return bool(self._api_keys)
 
-    def candidate_models(self) -> list[str]:
-        return list(dict.fromkeys([self.model_name, *self._FALLBACK_MODELS]))
+    def candidate_models(self, client: genai.Client, api_key: str) -> list[str]:
+        """Select a currently listed generation-capable Flash model for this API key."""
+        cache_key = hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+        now = time.monotonic()
+        with _MODEL_CACHE_LOCK:
+            cached = _MODEL_CACHE.get(cache_key)
+            if cached and now - cached[0] < _MODEL_CACHE_TTL_SECONDS:
+                available = list(cached[1])
+            else:
+                available = []
+
+        if not available:
+            discovered: list[str] = []
+            for model in client.models.list():
+                actions = {
+                    action.lower()
+                    for action in (model.supported_actions or [])
+                }
+                name = (model.name or "").removeprefix("models/")
+                if name and "generatecontent" in actions:
+                    discovered.append(name)
+            available = list(dict.fromkeys(discovered))
+            with _MODEL_CACHE_LOCK:
+                _MODEL_CACHE[cache_key] = (now, tuple(available))
+
+        if self._configured_model:
+            configured = self._configured_model.removeprefix("models/")
+            if configured not in available:
+                raise ProviderExecutionError(
+                    "VISION_MODEL is not currently available for this Gemini API key or does not support generateContent. "
+                    "Set it to an image-capable model listed by the Google Gemini API."
+                )
+            return [configured]
+
+        flash_models = [name for name in available if "flash" in name.lower()]
+        flash_models.sort(
+            key=lambda name: (
+                0 if "flash-lite" in name.lower() else 1,
+                len(name),
+                name,
+            )
+        )
+        if not flash_models:
+            raise ProviderExecutionError(
+                "No currently available Gemini Flash model supports generateContent for this API key."
+            )
+        return [flash_models[0]]
 
     def _build_client(self, api_key: str) -> genai.Client:
         timeout_ms = int(min(self._timeout, 25.0) * 1000)
@@ -105,7 +156,33 @@ class GeminiVisionProvider(BaseVisionProvider):
 
         for key_idx, api_key in enumerate(self._api_keys):
             client = self._build_client(api_key)
-            for model_id in self.candidate_models():
+            try:
+                models = await asyncio.to_thread(
+                    self.candidate_models,
+                    client,
+                    api_key,
+                )
+            except genai_errors.APIError as exc:
+                last_exc = exc
+                status_code = getattr(exc, "code", None)
+                logger.warning(
+                    "Gemini model discovery failed for key#%d (%s)",
+                    key_idx + 1,
+                    status_code,
+                )
+                if status_code in (401, 403, 429):
+                    continue
+                raise ProviderExecutionError(
+                    f"Gemini model discovery failed (HTTP {status_code})."
+                ) from exc
+            except ProviderExecutionError:
+                raise
+            except Exception as exc:
+                raise ProviderExecutionError(
+                    f"Gemini model discovery failed: {type(exc).__name__}"
+                ) from exc
+
+            for model_id in models:
                 def sync_call(active_model: str = model_id, active_client: genai.Client = client) -> str:
                     response = active_client.models.generate_content(
                         model=active_model,
@@ -162,8 +239,12 @@ class GeminiVisionProvider(BaseVisionProvider):
             raise ProviderExecutionError(
                 "Gemini API key was rejected (HTTP 401/403). Check server credentials."
             ) from last_exc
+        if status_code == 429:
+            raise ProviderRateLimitError(
+                "Gemini's free-tier request quota is currently limited. Please wait a minute and try again."
+            ) from last_exc
         raise ProviderExecutionError(
-            "All configured Gemini models or keys were unavailable or quota-limited."
+            "The selected Gemini model or all configured API keys were unavailable."
         ) from last_exc
 
     async def analyze_image(

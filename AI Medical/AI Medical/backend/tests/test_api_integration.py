@@ -1,5 +1,8 @@
 """FastAPI integration tests covering upload preprocessing, auth isolation, VLM flow, and errors."""
 
+import uuid
+from types import SimpleNamespace
+
 from fastapi.testclient import TestClient
 from fastapi import HTTPException
 
@@ -7,6 +10,7 @@ from app.api.routes_analyze import resolve_vision_provider
 from app.core.config import Settings, get_settings
 from app.core.security import AuthenticatedUser, get_current_user
 from app.main import app
+from app.services.vision_adapter import ProviderRateLimitError
 from tests.conftest import MockVisionProvider, make_synthetic_pdf, make_synthetic_report_png
 
 
@@ -51,6 +55,74 @@ def test_analyze_returns_503_honestly_when_api_key_missing():
         )
         assert resp.status_code == 503
         assert resp.json()["detail"]["error"] == "vision_provider_not_configured"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_medical_drawing_analysis_is_structured_persisted_and_image_only():
+    current_user = {"id": "drawing-user"}
+    app.dependency_overrides[resolve_vision_provider] = lambda: MockVisionProvider()
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+        user_id=current_user["id"],
+        email=None,
+        is_guest=False,
+    )
+    analysis_id = None
+    try:
+        client = TestClient(app)
+        drawing = make_synthetic_report_png()
+        response = client.post(
+            "/api/analyze/drawing",
+            files={"file": ("heart-sketch.png", drawing, "image/png")},
+            data={"language": "en"},
+        )
+        assert response.status_code == 200
+        result = response.json()
+        analysis_id = result["analysis_id"]
+        assert result["requested_document_type"] == "Medical Drawing"
+        assert result["drawing_explanation"]["what_is_shown"]
+        assert result["drawing_explanation"]["localized_disclaimer"]
+        assert len(result["drawing_explanation"]["localized_section_titles"]) == 14
+        assert result["drawing_explanation"]["visible_regions"][0]["label"] == "Heart outline"
+
+        stored = client.get(f"/api/results/{analysis_id}")
+        assert stored.status_code == 200
+        assert stored.json()["drawing_explanation"]["simple_summary"] == (
+            "This is a labeled heart sketch; it is not a diagnosis."
+        )
+
+        pdf_response = client.post(
+            "/api/analyze/drawing",
+            files={"file": ("drawing.pdf", make_synthetic_pdf(), "application/pdf")},
+            data={"language": "en"},
+        )
+        assert pdf_response.status_code == 415
+    finally:
+        if analysis_id:
+            TestClient(app).delete(f"/api/documents/{analysis_id}")
+        app.dependency_overrides.clear()
+
+
+def test_medical_drawing_analysis_rate_limit_returns_retry_after():
+    class RateLimitedVisionProvider(MockVisionProvider):
+        async def analyze_image(self, image_bytes, mime_type, prompt, schema):
+            raise ProviderRateLimitError("Gemini quota is temporarily limited.")
+
+    app.dependency_overrides[resolve_vision_provider] = lambda: RateLimitedVisionProvider()
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+        user_id="drawing-rate-limit-user",
+        email=None,
+        is_guest=False,
+    )
+    try:
+        response = TestClient(app).post(
+            "/api/analyze/drawing",
+            files={"file": ("sample.png", make_synthetic_report_png(), "image/png")},
+            data={"language": "en"},
+        )
+        assert response.status_code == 429
+        assert response.headers["retry-after"] == "60"
+        assert response.json()["detail"]["error"] == "rate_limited"
     finally:
         app.dependency_overrides.clear()
 
@@ -188,3 +260,33 @@ def test_server_gemini_key_pool_and_provider_lockdown():
     )
     assert netlify_preflight.status_code == 200
     assert netlify_preflight.headers.get("access-control-allow-origin") == "https://doc-re.netlify.app"
+
+
+def test_gemini_model_selection_uses_current_available_catalog():
+    from app.services.vision_adapter import GeminiVisionProvider
+
+    api_key = f"catalog-test-{uuid.uuid4()}"
+    settings = Settings(gemini_api_key=api_key, vision_model="")
+    provider = GeminiVisionProvider(settings)
+
+    class FakeModels:
+        def list(self):
+            return [
+                SimpleNamespace(
+                    name="models/gemini-current-flash-lite",
+                    supported_actions=["generateContent"],
+                ),
+                SimpleNamespace(
+                    name="models/gemini-current-pro",
+                    supported_actions=["generateContent"],
+                ),
+                SimpleNamespace(
+                    name="models/gemini-current-embedding",
+                    supported_actions=["embedContent"],
+                ),
+            ]
+
+    client = SimpleNamespace(models=FakeModels())
+    assert provider.candidate_models(client, api_key) == [
+        "gemini-current-flash-lite"
+    ]

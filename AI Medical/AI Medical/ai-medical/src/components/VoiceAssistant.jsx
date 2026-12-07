@@ -23,6 +23,7 @@ import {
   askDocumentChat,
   explainDocumentByVoice,
   explainSelectedMedicalItem,
+  synthesizeDrawingSpeech,
   synthesizeVoiceSpeech,
   transcribeVoiceQuestion,
 } from "../services/api";
@@ -53,6 +54,11 @@ const VOICE_QUICK_QUESTIONS = {
     "আমার প্রেসক্রিপশন বুঝিয়ে দিন।",
     "কোন তথ্যগুলো যাচাই করা দরকার?",
   ],
+  or: [
+    "ମୋ ରିପୋର୍ଟର ସରଳ ଅର୍ଥ କ'ଣ?",
+    "ଏହି ଚିତ୍ରଟି କ'ଣ ଦେଖାଉଛି?",
+    "କେଉଁ ତଥ୍ୟଗୁଡ଼ିକ ଡାକ୍ତରଙ୍କ ସହିତ ଯାଞ୍ଚ କରିବା ଉଚିତ?",
+  ],
 };
 
 export default function VoiceAssistant({
@@ -61,6 +67,8 @@ export default function VoiceAssistant({
   visionProvider = "auto",
   activeBoxKey = null,
   selectedItemRequest = null,
+  useBrowserTtsOnly = false,
+  useDrawingTtsFallback = false,
 }) {
   const [customVoiceLang, setCustomVoiceLang] = useState(null);
   const voiceLang = customVoiceLang || languageCode || "en";
@@ -71,6 +79,9 @@ export default function VoiceAssistant({
   const [isLoading, setIsLoading] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
+  const [isGeneratingAudio, setIsGeneratingAudio] = useState(false);
+  const [audioProgress, setAudioProgress] = useState(0);
+  const [activeSpeechProvider, setActiveSpeechProvider] = useState("");
   const [speed, setSpeed] = useState(1);
   const [volume, setVolume] = useState(0.95);
   const [voicesVersion, setVoicesVersion] = useState(0);
@@ -105,6 +116,14 @@ export default function VoiceAssistant({
     void voicesVersion;
     return getVoicesForLanguage(voiceLang);
   }, [voiceLang, voicesVersion]);
+
+  const installedVoiceLanguages = useMemo(() => {
+    void voicesVersion;
+    if (!isSpeechSynthesisSupported()) return [];
+    return [...new Set(
+      window.speechSynthesis.getVoices().map((voice) => voice.lang).filter(Boolean)
+    )];
+  }, [voicesVersion]);
 
   const effectiveVoiceUri = useMemo(() => {
     if (!availableVoices.length) return "";
@@ -180,6 +199,7 @@ export default function VoiceAssistant({
     }
     setIsSpeaking(false);
     setIsPaused(false);
+    setIsGeneratingAudio(false);
   }, []);
 
   const fetchNeuralAudioUrl = useCallback(async (text, lang, signal) => {
@@ -187,6 +207,16 @@ export default function VoiceAssistant({
     const existing = audioCacheRef.current.get(cacheKey);
     if (existing) return existing;
     const blob = await synthesizeVoiceSpeech({ text, language: lang, signal });
+    const url = URL.createObjectURL(blob);
+    audioCacheRef.current.set(cacheKey, url);
+    return url;
+  }, []);
+
+  const fetchDrawingAudioUrl = useCallback(async (text, lang, signal) => {
+    const cacheKey = `indic::${lang}::${text}`;
+    const existing = audioCacheRef.current.get(cacheKey);
+    if (existing) return existing;
+    const blob = await synthesizeDrawingSpeech({ text, language: lang, signal });
     const url = URL.createObjectURL(blob);
     audioCacheRef.current.set(cacheKey, url);
     return url;
@@ -235,60 +265,141 @@ export default function VoiceAssistant({
       setIsSpeaking(true);
       setIsPaused(false);
       setVoiceNoticeOverride("");
+      setAudioProgress(0);
 
-      // 1. Primary: Backend Neural TTS (works in English, Hindi, Bengali, and 40+ languages)
-      const controller = new AbortController();
-      ttsAbortRef.current = controller;
-      try {
-        const audioUrl = await fetchNeuralAudioUrl(
-          textToSpeak,
-          overrideLang,
-          controller.signal
-        );
-        if (speechSessionRef.current !== session) return;
-
-        // Pre-fetch next sentence in the background for smooth playback
-        const nextText = segSentences[sentIdx + 1] || segList[segIdx + 1]?.sentences?.[0];
-        if (nextText) {
-          fetchNeuralAudioUrl(nextText, overrideLang).catch(() => {});
-        }
-
-        const audio = new Audio(audioUrl);
-        audio.playbackRate = speed;
-        audio.volume = volume;
-        audioRef.current = audio;
-
-        audio.onended = () => {
+      const chosenVoice = pickBestVoice(overrideLang, effectiveVoiceUri);
+      if (
+        useDrawingTtsFallback &&
+        (!isSpeechSynthesisSupported() || !chosenVoice)
+      ) {
+        const controller = new AbortController();
+        ttsAbortRef.current = controller;
+        setIsGeneratingAudio(true);
+        setActiveSpeechProvider("Self-hosted AI voice");
+        try {
+          const remainingText = segSentences.slice(sentIdx).join(" ");
+          const audioUrl = await fetchDrawingAudioUrl(
+            remainingText,
+            overrideLang,
+            controller.signal
+          );
           if (speechSessionRef.current !== session) return;
-          speakQueueRef.current?.(segList, segIdx, sentIdx + 1, overrideLang);
-        };
-        audio.onerror = () => {
-          if (speechSessionRef.current !== session) return;
+
+          setIsGeneratingAudio(false);
+          const audio = new Audio(audioUrl);
+          audio.playbackRate = speed;
+          audio.volume = volume;
+          audioRef.current = audio;
+          audio.ontimeupdate = () => {
+            if (speechSessionRef.current !== session || !audio.duration) return;
+            const progress = Math.min(100, (audio.currentTime / audio.duration) * 100);
+            setAudioProgress(progress);
+            const remainingSentences = segSentences.slice(sentIdx);
+            let charsPlayed =
+              (progress / 100) *
+              remainingSentences.reduce(
+                (total, sentence) => total + sentence.length,
+                0
+              );
+            for (let index = 0; index < remainingSentences.length; index += 1) {
+              charsPlayed -= remainingSentences[index].length;
+              if (charsPlayed <= 0) {
+                setSentenceIndex(sentIdx + index);
+                break;
+              }
+            }
+          };
+          audio.onended = () => {
+            if (speechSessionRef.current !== session) return;
+            setAudioProgress(100);
+            audioRef.current = null;
+            speakQueueRef.current?.(
+              segList,
+              segIdx,
+              segSentences.length,
+              overrideLang
+            );
+          };
+          audio.onerror = () => {
+            if (speechSessionRef.current !== session) return;
+            setIsSpeaking(false);
+            setIsPaused(false);
+            setVoiceNoticeOverride(
+              "The multilingual voice service returned audio that this browser could not play. Your written explanation is still available."
+            );
+          };
+          await audio.play();
+          return;
+        } catch (err) {
+          if (err?.name === "AbortError" || speechSessionRef.current !== session) return;
+          setIsGeneratingAudio(false);
           setIsSpeaking(false);
           setIsPaused(false);
           setVoiceNoticeOverride(
-            "Audio playback could not start. Click Play or read the highlighted text below."
+            `Voice generation is temporarily unavailable for ${
+              languages.find((item) => item.code === overrideLang)?.name || overrideLang
+            }. Your written explanation is still available. Please try again later.`
           );
-        };
-
-        await audio.play();
-        return;
-      } catch (err) {
-        if (err?.name === "AbortError" || speechSessionRef.current !== session) return;
-        // Fall through to browser SpeechSynthesis fallback below
+          return;
+        }
       }
 
-      // 2. Fallback: Browser SpeechSynthesis (when native OS voice is installed)
-      const chosenVoice = pickBestVoice(overrideLang, effectiveVoiceUri);
+      if (!useBrowserTtsOnly && !useDrawingTtsFallback) {
+        const controller = new AbortController();
+        ttsAbortRef.current = controller;
+        try {
+          const audioUrl = await fetchNeuralAudioUrl(
+            textToSpeak,
+            overrideLang,
+            controller.signal
+          );
+          if (speechSessionRef.current !== session) return;
+
+          const nextText = segSentences[sentIdx + 1] || segList[segIdx + 1]?.sentences?.[0];
+          if (nextText) {
+            fetchNeuralAudioUrl(nextText, overrideLang).catch(() => {});
+          }
+
+          const audio = new Audio(audioUrl);
+          audio.playbackRate = speed;
+          audio.volume = volume;
+          audioRef.current = audio;
+          setActiveSpeechProvider("Backend voice");
+          audio.ontimeupdate = () => {
+            if (!audio.duration) return;
+            setAudioProgress(Math.min(100, (audio.currentTime / audio.duration) * 100));
+          };
+
+          audio.onended = () => {
+            if (speechSessionRef.current !== session) return;
+            speakQueueRef.current?.(segList, segIdx, sentIdx + 1, overrideLang);
+          };
+          audio.onerror = () => {
+            if (speechSessionRef.current !== session) return;
+            setIsSpeaking(false);
+            setIsPaused(false);
+            setVoiceNoticeOverride(
+              "Audio playback could not start. Click Play or read the highlighted text below."
+            );
+          };
+
+          await audio.play();
+          return;
+        } catch (err) {
+          if (err?.name === "AbortError" || speechSessionRef.current !== session) return;
+        }
+      }
+
       if (!isSpeechSynthesisSupported() || !chosenVoice) {
         setIsSpeaking(false);
         setIsPaused(false);
         setVoiceNoticeOverride(
-          "Voice audio could not be generated right now. The full written explanation is shown below."
+          "A compatible speech provider is not available. Your written explanation is still available."
         );
         return;
       }
 
+      setActiveSpeechProvider("Browser voice");
       const utterance = new SpeechSynthesisUtterance(textToSpeak);
       utterance.lang = targetSeg.speech_locale || getSpeechLocale(overrideLang);
       utterance.rate = speed;
@@ -297,6 +408,7 @@ export default function VoiceAssistant({
 
       utterance.onend = () => {
         if (speechSessionRef.current !== session) return;
+        setAudioProgress(Math.min(100, ((sentIdx + 1) / segSentences.length) * 100));
         speakQueueRef.current?.(segList, segIdx, sentIdx + 1, overrideLang);
       };
 
@@ -312,7 +424,17 @@ export default function VoiceAssistant({
 
       window.speechSynthesis.speak(utterance);
     },
-    [effectiveVoiceUri, fetchNeuralAudioUrl, speed, voiceLang, volume]
+    [
+      effectiveVoiceUri,
+      fetchDrawingAudioUrl,
+      fetchNeuralAudioUrl,
+      installedVoiceLanguages,
+      speed,
+      useDrawingTtsFallback,
+      useBrowserTtsOnly,
+      voiceLang,
+      volume,
+    ]
   );
 
   useEffect(() => {
@@ -331,6 +453,104 @@ export default function VoiceAssistant({
       setIsLoading(true);
 
       try {
+        if (
+          (useBrowserTtsOnly || useDrawingTtsFallback) &&
+          analysis.drawing_explanation
+        ) {
+          const drawing = analysis.drawing_explanation;
+          const drawingSections = [
+            ["What the drawing shows", drawing.what_is_shown],
+            ["Possible interpretation", drawing.possible_condition],
+            ["How it can develop", drawing.how_it_develops],
+            ["Possible symptoms", drawing.symptoms],
+            ["What you can do next", drawing.patient_next_steps],
+            ["General treatment information", drawing.treatment_options],
+            ["Simple summary", drawing.simple_summary],
+          ];
+          const directSegments = drawingSections
+            .filter(([, text]) => Boolean(text?.trim()))
+            .map(([fallbackTitle, spoken_text], index) => ({
+              id: `drawing-${index}`,
+              title: drawing.localized_section_titles?.[index]?.trim() || fallbackTitle,
+              category: "overview",
+              spoken_text,
+              sentences: splitIntoSentences(spoken_text),
+              grounded_facts: [],
+              needs_verification: true,
+              speech_locale: getSpeechLocale(overrideLang),
+            }));
+          if (drawing.uncertainty_notes?.length) {
+            const spoken_text = drawing.uncertainty_notes.join(" ");
+            directSegments.push({
+              id: "drawing-uncertainties",
+              title: drawing.localized_section_titles?.[9] || "Unclear details",
+              category: "uncertainty",
+              spoken_text,
+              sentences: splitIntoSentences(spoken_text),
+              grounded_facts: [],
+              needs_verification: true,
+              speech_locale: getSpeechLocale(overrideLang),
+            });
+          }
+          const regionNotes = drawing.visible_regions
+            ?.map((region) => {
+              const spokenLabel = overrideLang === "en" ? region.label : "";
+              return [spokenLabel, region.explanation, region.uncertainty_note]
+                .filter(Boolean)
+                .join(". ");
+            })
+            .join(" ");
+          if (regionNotes) {
+            directSegments.push({
+              id: "drawing-regions",
+              title: drawing.localized_section_titles?.[7] || "Visible regions",
+              category: "diagram",
+              spoken_text: regionNotes,
+              sentences: splitIntoSentences(regionNotes),
+              grounded_facts: [],
+              needs_verification: true,
+              speech_locale: getSpeechLocale(overrideLang),
+            });
+          }
+          if (drawing.educational_illustration_description) {
+            const spoken_text = drawing.educational_illustration_description;
+            directSegments.push({
+              id: "drawing-educational-illustration",
+              title:
+                drawing.localized_section_titles?.[10] ||
+                "Educational illustration concept",
+              category: "diagram",
+              spoken_text,
+              sentences: splitIntoSentences(spoken_text),
+              grounded_facts: [],
+              needs_verification: true,
+              speech_locale: getSpeechLocale(overrideLang),
+            });
+          }
+          const safetyText =
+            drawing.localized_disclaimer?.trim() ||
+            (overrideLang === "en" ? analysis.disclaimer || "" : "");
+          if (safetyText) {
+            directSegments.push({
+              id: "drawing-safety",
+              title: "Safety reminder",
+              category: "safety",
+              spoken_text: safetyText,
+              sentences: splitIntoSentences(safetyText),
+              grounded_facts: [],
+              needs_verification: false,
+              speech_locale: getSpeechLocale(overrideLang),
+            });
+          }
+          setSegments(directSegments);
+          setSegmentIndex(0);
+          setSentenceIndex(0);
+          setSafetyNotice(safetyText);
+          setIsLoading(false);
+          speakSentenceQueue(directSegments, 0, 0, overrideLang);
+          return;
+        }
+
         const response = await explainDocumentByVoice({
           analysisContext: analysis,
           language: overrideLang,
@@ -391,7 +611,16 @@ export default function VoiceAssistant({
         setIsLoading(false);
       }
     },
-    [analysis, docFilter, speakSentenceQueue, stopSpeech, visionProvider, voiceLang]
+    [
+      analysis,
+      docFilter,
+      speakSentenceQueue,
+      stopSpeech,
+      useBrowserTtsOnly,
+      useDrawingTtsFallback,
+      visionProvider,
+      voiceLang,
+    ]
   );
 
   const handleExplainSelectedItem = useCallback(
@@ -671,6 +900,9 @@ export default function VoiceAssistant({
   const quickQuestions =
     VOICE_QUICK_QUESTIONS[voiceLang] || VOICE_QUICK_QUESTIONS.en;
   const activeLangMeta = languages.find((l) => l.code === voiceLang);
+  const voiceLanguageOptions = useDrawingTtsFallback
+    ? languages.filter((lang) => ["en", "hi", "bn", "or"].includes(lang.code))
+    : languages;
 
   return (
     <div className="clay-card voice-assistant-card">
@@ -683,7 +915,9 @@ export default function VoiceAssistant({
           <div>
             <h3>AI Medical Voice Assistant</h3>
             <p>
-              Understand your medical documents easily in{" "}
+              {useDrawingTtsFallback
+                ? "Listen to the medical drawing explanation in "
+                : "Understand your medical documents easily in "}
               <strong>{activeLangMeta?.name || voiceLang.toUpperCase()}</strong>
             </p>
           </div>
@@ -700,6 +934,8 @@ export default function VoiceAssistant({
           <span className="mint-pill">
             {isLoading
               ? "Preparing..."
+              : isGeneratingAudio
+                ? `Generating ${activeLangMeta?.name || "selected-language"} audio...`
               : isSpeaking && !isPaused
                 ? "Speaking"
                 : isPaused
@@ -721,7 +957,11 @@ export default function VoiceAssistant({
           ) : (
             <Sparkles size={16} />
           )}
-          <span>🎙️ Explain My Report – Voice Assistant</span>
+          <span>
+            {analysis?.drawing_explanation
+              ? "🔊 Listen to Medical Explanation"
+              : "🎙️ Explain My Report – Voice Assistant"}
+          </span>
         </button>
 
         <button
@@ -752,14 +992,22 @@ export default function VoiceAssistant({
           <select
             value={voiceLang}
             onChange={(e) => handleLanguageSwitch(e.target.value)}
+            disabled={useBrowserTtsOnly || useDrawingTtsFallback}
             aria-label="Voice Assistant Language"
           >
-            {languages.map((lang) => (
+            {voiceLanguageOptions.map((lang) => (
               <option key={lang.code} value={lang.code}>
                 {lang.name} ({lang.nativeName})
               </option>
             ))}
           </select>
+          {useDrawingTtsFallback && (
+            <small className="voice-language-hint">
+              {availableVoices.length
+                ? "Uses a matching browser voice when available; otherwise the self-hosted AI voice service generates narration in the selected language."
+                : "The self-hosted AI voice service will generate narration in the selected language."}
+            </small>
+          )}
         </label>
 
         {availableVoices.length > 0 && (
@@ -906,6 +1154,30 @@ export default function VoiceAssistant({
       )}
 
       {segment && (
+        <div className="voice-audio-progress">
+          <div className="voice-audio-progress-label">
+            <span>
+              {activeSpeechProvider || "Ready"} · {activeLangMeta?.name || voiceLang}
+            </span>
+            <span>{Math.round(audioProgress)}%</span>
+          </div>
+          <div
+            className="voice-audio-progress-track"
+            role="progressbar"
+            aria-label="Narration audio progress for this section"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow={Math.round(audioProgress)}
+          >
+            <span style={{ width: `${audioProgress}%` }} />
+          </div>
+          {isGeneratingAudio && (
+            <small>Generating secure audio for this section. This may take a little while.</small>
+          )}
+        </div>
+      )}
+
+      {segment && (
         <div className="voice-control-grid">
           <div className="voice-playback-controls">
             <button
@@ -927,6 +1199,7 @@ export default function VoiceAssistant({
                     ? resumeSpeech()
                     : speakSentenceQueue(segments, segmentIndex, sentenceIndex, voiceLang)
                 }
+                disabled={isGeneratingAudio}
                 title={isPaused ? "Resume" : "Start speaking"}
                 aria-label={isPaused ? "Resume" : "Start speaking"}
               >
@@ -937,6 +1210,7 @@ export default function VoiceAssistant({
                 type="button"
                 className="voice-icon-button"
                 onClick={pauseSpeech}
+                disabled={isGeneratingAudio}
                 title="Pause"
                 aria-label="Pause"
               >

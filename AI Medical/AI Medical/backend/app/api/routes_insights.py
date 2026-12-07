@@ -35,6 +35,7 @@ from app.services.voice_service import (
 )
 from app.services.vision_adapter import (
     BaseVisionProvider,
+    ProviderRateLimitError,
     ProviderExecutionError,
     ProviderNotConfiguredError,
 )
@@ -65,6 +66,12 @@ async def translate_document_explanations(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
+        ) from exc
+    except ProviderRateLimitError as exc:
+        raise HTTPException(
+            status_code=429,
+            detail={"error": "rate_limited", "message": str(exc)},
+            headers={"Retry-After": "60"},
         ) from exc
     except ProviderExecutionError as exc:
         raise HTTPException(
@@ -98,6 +105,12 @@ async def translate_ui_labels(
         )
     except ProviderNotConfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ProviderRateLimitError as exc:
+        raise HTTPException(
+            status_code=429,
+            detail={"error": "rate_limited", "message": str(exc)},
+            headers={"Retry-After": "60"},
+        ) from exc
     except ProviderExecutionError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -127,6 +140,14 @@ async def chat_with_document(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
         ) from exc
+    except ProviderRateLimitError as exc:
+        raise HTTPException(
+            status_code=429,
+            detail={"error": "rate_limited", "message": str(exc)},
+            headers={"Retry-After": "60"},
+        ) from exc
+    except ProviderExecutionError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @router.post("/voice/explain", response_model=VoiceExplainResponse)
@@ -151,6 +172,12 @@ async def explain_document_by_voice(
         )
     except ProviderNotConfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ProviderRateLimitError as exc:
+        raise HTTPException(
+            status_code=429,
+            detail={"error": "rate_limited", "message": str(exc)},
+            headers={"Retry-After": "60"},
+        ) from exc
     except ProviderExecutionError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -172,6 +199,12 @@ async def explain_selected_item_by_voice(
         return await generate_selected_item_explanation(body, active_provider)
     except ProviderNotConfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ProviderRateLimitError as exc:
+        raise HTTPException(
+            status_code=429,
+            detail={"error": "rate_limited", "message": str(exc)},
+            headers={"Retry-After": "60"},
+        ) from exc
     except ProviderExecutionError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -198,6 +231,12 @@ async def transcribe_voice_question(
             language=language,
             provider=active_provider,
         )
+    except ProviderRateLimitError as exc:
+        raise HTTPException(
+            status_code=429,
+            detail={"error": "rate_limited", "message": str(exc)},
+            headers={"Retry-After": "60"},
+        ) from exc
     except (ProviderNotConfiguredError, ProviderExecutionError, ValueError) as exc:
         status_code = 400 if isinstance(exc, ValueError) else (503 if isinstance(exc, ProviderNotConfiguredError) else 502)
         raise HTTPException(status_code=status_code, detail=str(exc)) from exc

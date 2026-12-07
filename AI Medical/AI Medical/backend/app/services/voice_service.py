@@ -290,6 +290,51 @@ def _build_voice_context_json(analysis: AnalysisResultResponse) -> dict[str, Any
             }
             for idx, d in enumerate(analysis.diagrams)
         ],
+        "drawing_explanation": (
+            {
+                "what_is_shown": sanitize_untrusted_document_text(
+                    analysis.drawing_explanation.what_is_shown
+                ),
+                "possible_condition": sanitize_untrusted_document_text(
+                    analysis.drawing_explanation.possible_condition
+                ),
+                "how_it_develops": sanitize_untrusted_document_text(
+                    analysis.drawing_explanation.how_it_develops
+                ),
+                "symptoms": sanitize_untrusted_document_text(
+                    analysis.drawing_explanation.symptoms
+                ),
+                "patient_next_steps": sanitize_untrusted_document_text(
+                    analysis.drawing_explanation.patient_next_steps
+                ),
+                "treatment_options": sanitize_untrusted_document_text(
+                    analysis.drawing_explanation.treatment_options
+                ),
+                "simple_summary": sanitize_untrusted_document_text(
+                    analysis.drawing_explanation.simple_summary
+                ),
+                "uncertainty_notes": [
+                    sanitize_untrusted_document_text(note)
+                    for note in analysis.drawing_explanation.uncertainty_notes
+                ],
+                "visible_regions": [
+                    {
+                        "label": sanitize_untrusted_document_text(region.label),
+                        "explanation": sanitize_untrusted_document_text(region.explanation),
+                        "confidence": region.confidence,
+                        "uncertainty_note": sanitize_untrusted_document_text(
+                            region.uncertainty_note
+                        ),
+                    }
+                    for region in analysis.drawing_explanation.visible_regions
+                ],
+                "educational_illustration_description": sanitize_untrusted_document_text(
+                    analysis.drawing_explanation.educational_illustration_description
+                ),
+            }
+            if analysis.drawing_explanation
+            else None
+        ),
         "warnings": [sanitize_untrusted_document_text(w) for w in analysis.warnings],
     }
 
@@ -498,7 +543,47 @@ def _build_deterministic_full_voice(
             )
         )
 
-    # 5. Closing Safety Reminder
+    # 5. Drawing-specific educational explanation
+    drawing = analysis.drawing_explanation
+    if drawing:
+        drawing_sections = [
+            ("What the drawing shows", drawing.what_is_shown, "diagram"),
+            ("Possible interpretation", drawing.possible_condition, "diagram"),
+            ("How it can develop", drawing.how_it_develops, "overview"),
+            ("Possible symptoms", drawing.symptoms, "overview"),
+            ("Next steps", drawing.patient_next_steps, "safety"),
+            ("Treatment information", drawing.treatment_options, "overview"),
+            ("Simple summary", drawing.simple_summary, "overview"),
+        ]
+        for idx, (title, text, category) in enumerate(drawing_sections):
+            spoken = enforce_safe_output_text(text)
+            if spoken:
+                segments.append(
+                    VoiceExplanationSegment(
+                        id=f"seg-drawing-{idx}",
+                        title=title,
+                        category=category,
+                        spoken_text=spoken,
+                        sentences=split_into_sentences(spoken),
+                        grounded_facts=[],
+                        needs_verification=True,
+                    )
+                )
+        uncertainty_text = " ".join(drawing.uncertainty_notes)
+        if uncertainty_text:
+            segments.append(
+                VoiceExplanationSegment(
+                    id="seg-drawing-uncertainty",
+                    title="Unclear details",
+                    category="uncertainty",
+                    spoken_text=enforce_safe_output_text(uncertainty_text),
+                    sentences=split_into_sentences(uncertainty_text),
+                    grounded_facts=[],
+                    needs_verification=True,
+                )
+            )
+
+    # 6. Closing Safety Reminder
     segments.append(
         VoiceExplanationSegment(
             id="seg-safety",

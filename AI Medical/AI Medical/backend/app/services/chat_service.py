@@ -78,6 +78,51 @@ def _build_sanitized_context(analysis: AnalysisResultResponse) -> dict:
             }
             for d in analysis.diagrams
         ],
+        "drawing_explanation": (
+            {
+                "what_is_shown": sanitize_untrusted_document_text(
+                    analysis.drawing_explanation.what_is_shown
+                ),
+                "possible_condition": sanitize_untrusted_document_text(
+                    analysis.drawing_explanation.possible_condition
+                ),
+                "how_it_develops": sanitize_untrusted_document_text(
+                    analysis.drawing_explanation.how_it_develops
+                ),
+                "symptoms": sanitize_untrusted_document_text(
+                    analysis.drawing_explanation.symptoms
+                ),
+                "patient_next_steps": sanitize_untrusted_document_text(
+                    analysis.drawing_explanation.patient_next_steps
+                ),
+                "treatment_options": sanitize_untrusted_document_text(
+                    analysis.drawing_explanation.treatment_options
+                ),
+                "simple_summary": sanitize_untrusted_document_text(
+                    analysis.drawing_explanation.simple_summary
+                ),
+                "uncertainty_notes": [
+                    sanitize_untrusted_document_text(note)
+                    for note in analysis.drawing_explanation.uncertainty_notes
+                ],
+                "visible_regions": [
+                    {
+                        "label": sanitize_untrusted_document_text(region.label),
+                        "explanation": sanitize_untrusted_document_text(region.explanation),
+                        "confidence": region.confidence,
+                        "uncertainty_note": sanitize_untrusted_document_text(
+                            region.uncertainty_note
+                        ),
+                    }
+                    for region in analysis.drawing_explanation.visible_regions
+                ],
+                "educational_illustration_description": sanitize_untrusted_document_text(
+                    analysis.drawing_explanation.educational_illustration_description
+                ),
+            }
+            if analysis.drawing_explanation
+            else None
+        ),
     }
 
 

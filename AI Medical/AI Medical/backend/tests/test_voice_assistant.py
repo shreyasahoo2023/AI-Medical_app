@@ -260,3 +260,88 @@ def test_voice_synthesize_returns_mp3_for_selected_language(monkeypatch):
         assert resp.content == b"ID3_FAKE_MP3_BYTES"
     finally:
         app.dependency_overrides.clear()
+
+
+def test_drawing_voice_synthesis_returns_wav_for_supported_languages():
+    from app.api.routes_voice import resolve_drawing_tts_provider
+
+    class FakeDrawingTTSProvider:
+        async def synthesize(self, text: str, language: str) -> bytes:
+            assert text
+            assert language in {"en", "hi", "bn", "or"}
+            return b"RIFF\x04\x00\x00\x00WAVE"
+
+    app.dependency_overrides[resolve_drawing_tts_provider] = (
+        lambda: FakeDrawingTTSProvider()
+    )
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+        user_id="drawing-voice-user",
+        email=None,
+        is_guest=False,
+    )
+    try:
+        client = TestClient(app)
+        for language, text in (
+            ("en", "A clear explanation."),
+            ("hi", "सरल व्याख्या।"),
+            ("bn", "সহজ ব্যাখ্যা।"),
+            ("or", "ସରଳ ବ୍ୟାଖ୍ୟା।"),
+        ):
+            response = client.post(
+                "/api/voice/drawing-synthesize",
+                json={"text": text, "language": language},
+            )
+            assert response.status_code == 200
+            assert response.headers["content-type"].startswith("audio/wav")
+            assert response.content.startswith(b"RIFF")
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_drawing_voice_synthesis_rejects_unsupported_language():
+    from app.api.routes_voice import resolve_drawing_tts_provider
+
+    class UnexpectedTTSProvider:
+        async def synthesize(self, text: str, language: str) -> bytes:
+            raise AssertionError("Unsupported languages must fail schema validation.")
+
+    app.dependency_overrides[resolve_drawing_tts_provider] = (
+        lambda: UnexpectedTTSProvider()
+    )
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+        user_id="drawing-voice-user",
+        email=None,
+        is_guest=False,
+    )
+    try:
+        response = TestClient(app).post(
+            "/api/voice/drawing-synthesize",
+            json={"text": "Text", "language": "es"},
+        )
+        assert response.status_code == 422
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_drawing_voice_synthesis_reports_missing_private_tts_service():
+    from app.api.routes_voice import resolve_drawing_tts_provider
+    from app.services.tts_service import IndicTTSProvider
+
+    app.dependency_overrides[resolve_drawing_tts_provider] = lambda: IndicTTSProvider(
+        service_url="",
+        service_token="",
+    )
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+        user_id="drawing-voice-user",
+        email=None,
+        is_guest=False,
+    )
+    try:
+        response = TestClient(app).post(
+            "/api/voice/drawing-synthesize",
+            json={"text": "A clear explanation.", "language": "en"},
+        )
+        assert response.status_code == 503
+        assert response.json()["detail"]["error"] == "tts_unavailable"
+    finally:
+        app.dependency_overrides.clear()

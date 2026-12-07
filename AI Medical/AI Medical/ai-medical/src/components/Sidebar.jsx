@@ -7,6 +7,7 @@ import {
   ChevronsRight,
   FileSearch,
   FolderKanban,
+  ImagePlus,
   Layers,
   LayoutDashboard,
   Settings,
@@ -19,6 +20,7 @@ import BrandLogo3D from "./BrandLogo3D";
 const NAV_SECTIONS = [
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
   { id: "analyze", label: "Analyse Document", icon: FileSearch },
+  { id: "drawing", label: "Drawing Analyzer", icon: ImagePlus },
   { id: "report", label: "Detailed Report", icon: BarChart3 },
   { id: "reminders", label: "Reminders & Alerts", icon: BellRing },
   { id: "guides", label: "Document Guides", icon: Layers },

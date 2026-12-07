@@ -26,7 +26,12 @@ class Settings(BaseSettings):
     vision_provider: Literal["gemini"] = "gemini"
     gemini_api_key: str = ""
     gemini_api_keys: str = ""
-    vision_model: str = "gemini-3.5-flash-lite"
+    vision_model: str = ""
+
+    # Optional private-network multilingual TTS worker for medical drawings.
+    indic_tts_service_url: str = ""
+    indic_tts_service_token: str = ""
+    indic_tts_timeout_seconds: int = 180
 
     # File upload & preprocessing limits
     max_file_size_mb: int = 10

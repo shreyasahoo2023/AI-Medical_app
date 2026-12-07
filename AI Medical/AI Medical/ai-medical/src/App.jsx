@@ -7,6 +7,7 @@ import {
   ChevronRight,
   FileSearch,
   FolderKanban,
+  ImagePlus,
   LayoutDashboard,
   ShieldAlert,
 } from "lucide-react";
@@ -21,6 +22,7 @@ import Sidebar from "./components/Sidebar";
 import TopHeader from "./components/TopHeader";
 import HeroAnalysisRow from "./components/HeroAnalysisRow";
 import UploadWorkspace from "./components/UploadWorkspace";
+import DrawingAnalyzer from "./components/DrawingAnalyzer";
 import Tilt3DCard from "./components/Tilt3DCard";
 import {
   ClayBriefcase3D,
@@ -544,7 +546,12 @@ function App() {
       setAnalysisStarted(true);
       setAnalysisError(null);
       setTranslatedResult(null);
-      setActivePage("report");
+      setActivePage(
+        record.requested_document_type === "Medical Drawing" ? "drawing" : "report"
+      );
+      if (record.requested_document_type === "Medical Drawing") {
+        setDocumentType("Medical Drawing");
+      }
     } catch (err) {
       setMessage(err.message || "Could not load saved analysis.");
     }
@@ -563,6 +570,26 @@ function App() {
       setAnalysisResult(null);
       setAnalysisStarted(false);
     }
+  };
+
+  const handleDrawingAnalysisComplete = (result, selectedFile) => {
+    setAnalysisResult(result);
+    setAnalysisStarted(true);
+    setFile(selectedFile);
+    setFiles([selectedFile]);
+    setDocumentType("Medical Drawing");
+    setSessionHistory((prev) => [
+      {
+        id: result.analysis_id,
+        fileName: selectedFile.name,
+        documentType: "Medical Drawing",
+        languageLabel: languages.find((item) => item.code === result.language)?.name || result.language,
+        time: "Just now",
+        summary: result.summary,
+        fromBackend: true,
+      },
+      ...prev.filter((item) => item.id !== result.analysis_id),
+    ]);
   };
 
   const jumpToUpload = () => {
@@ -1054,6 +1081,19 @@ function App() {
                 </motion.div>
               )}
 
+              {activePage === "drawing" && (
+                <DrawingAnalyzer
+                  key="page-drawing"
+                  visionProvider={visionProvider}
+                  initialAnalysis={
+                    analysisResult?.requested_document_type === "Medical Drawing"
+                      ? analysisResult
+                      : null
+                  }
+                  onAnalysisComplete={handleDrawingAnalysisComplete}
+                />
+              )}
+
               {activePage === "report" && (
                 <DetailedReportView
                   key="page-report"
@@ -1140,6 +1180,7 @@ function App() {
           {[
             { id: "dashboard", label: "Home", icon: LayoutDashboard },
             { id: "analyze", label: "Analyse", icon: FileSearch },
+            { id: "drawing", label: "Drawing", icon: ImagePlus },
             { id: "report", label: "Report", icon: BarChart3 },
             { id: "reminders", label: "Alerts", icon: BellRing },
             { id: "library", label: "Library", icon: FolderKanban },

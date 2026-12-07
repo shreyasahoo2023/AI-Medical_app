@@ -111,6 +111,43 @@ class DocumentMetadata(BaseModel):
     advised_tests: list[str] = Field(default_factory=list)
 
 
+class MedicalDrawingRegion(BaseModel):
+    """Patient-friendly explanation of a clearly visible region in a drawing."""
+
+    label: str
+    explanation: str
+    confidence: Literal["high", "medium", "low", "unknown"] = "unknown"
+    uncertainty_note: str | None = None
+
+
+class MedicalDrawingExplanation(BaseModel):
+    """Structured, non-diagnostic educational interpretation of a medical drawing."""
+
+    what_is_shown: str
+    possible_condition: str
+    how_it_develops: str
+    symptoms: str
+    patient_next_steps: str
+    treatment_options: str
+    simple_summary: str
+    localized_disclaimer: str = Field(
+        default="",
+        description=(
+            "Patient-friendly notice in the requested language that this is educational "
+            "information and does not replace a doctor's diagnosis, advice, or treatment."
+        ),
+    )
+    localized_section_titles: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Drawing report headings and notes in the requested language, in the documented order."
+        ),
+    )
+    uncertainty_notes: list[str] = Field(default_factory=list)
+    visible_regions: list[MedicalDrawingRegion] = Field(default_factory=list)
+    educational_illustration_description: str | None = None
+
+
 class VisualFollowUpInstruction(BaseModel):
     """Follow-up instruction explicitly visible in the document image."""
 
@@ -136,6 +173,7 @@ class RawVLMExtraction(BaseModel):
     diagrams: list[RawExtractedDiagram] = Field(default_factory=list)
     tables: list[RawExtractedTable] = Field(default_factory=list)
     follow_up_instructions: list[VisualFollowUpInstruction] = Field(default_factory=list)
+    drawing_explanation: MedicalDrawingExplanation | None = None
     summary: str = ""
     warnings: list[str] = Field(default_factory=list)
 
@@ -260,6 +298,7 @@ class AnalysisResultResponse(BaseModel):
     tables: list[RawExtractedTable] = Field(default_factory=list)
     follow_up_instructions: list[VisualFollowUpInstruction] = Field(default_factory=list)
     source_documents: list[SourceDocumentSection] = Field(default_factory=list)
+    drawing_explanation: MedicalDrawingExplanation | None = None
     summary: str = ""
     warnings: list[str] = Field(default_factory=list)
     requires_professional_verification: bool = True

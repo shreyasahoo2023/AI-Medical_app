@@ -7,15 +7,33 @@ from pydantic import BaseModel, Field
 from app.api.routes_analyze import _select_provider, resolve_vision_provider
 from app.core.config import Settings, get_settings
 from app.core.security import AuthenticatedUser, get_current_user, limiter
-from app.schemas.voice import VoiceTranscribeResponse
+from app.schemas.voice import DrawingSpeechSynthesisRequest, VoiceTranscribeResponse
 from app.services.vision_adapter import (
     BaseVisionProvider,
     ProviderExecutionError,
     ProviderNotConfiguredError,
 )
 from app.services.voice_service import synthesize_speech_mp3, transcribe_voice_audio
+from app.services.tts_service import (
+    IndicTTSProvider,
+    TTSRateLimitError,
+    TTSTimeoutError,
+    TTSUnavailableError,
+    get_indic_tts_provider,
+)
 
 router = APIRouter(prefix="/api/voice", tags=["Voice Assistant"])
+
+
+def resolve_drawing_tts_provider(
+    settings: Settings = Depends(get_settings),
+) -> IndicTTSProvider:
+    """Resolve the private multilingual voice service through a testable dependency."""
+    return get_indic_tts_provider(
+        service_url=settings.indic_tts_service_url,
+        service_token=settings.indic_tts_service_token,
+        timeout_seconds=settings.indic_tts_timeout_seconds,
+    )
 
 
 class VoiceSynthesizeRequest(BaseModel):
@@ -49,6 +67,41 @@ async def synthesize_voice_audio(
     return Response(
         content=mp3_bytes,
         media_type="audio/mpeg",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.post("/drawing-synthesize")
+@limiter.limit("12/minute")
+async def synthesize_drawing_voice_audio(
+    request: Request,  # noqa: ARG001 - required by SlowAPI limiter
+    body: DrawingSpeechSynthesisRequest,
+    _user: AuthenticatedUser = Depends(get_current_user),
+    provider: IndicTTSProvider = Depends(resolve_drawing_tts_provider),
+) -> Response:
+    """Generate requested-language drawing narration using the private Indic TTS worker."""
+    try:
+        wav_bytes = await provider.synthesize(body.text, body.language)
+    except TTSRateLimitError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={"error": "tts_rate_limited", "message": str(exc)},
+            headers={"Retry-After": "30"},
+        ) from exc
+    except TTSTimeoutError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail={"error": "tts_timeout", "message": str(exc)},
+        ) from exc
+    except TTSUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"error": "tts_unavailable", "message": str(exc)},
+        ) from exc
+
+    return Response(
+        content=wav_bytes,
+        media_type="audio/wav",
         headers={"Cache-Control": "no-store"},
     )
 

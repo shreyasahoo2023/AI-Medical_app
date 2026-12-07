@@ -10,6 +10,7 @@ from app.services.upload_validator import validate_upload_bytes
 from app.services.reminder_service import create_analysis_notification
 from app.services.vision_adapter import (
     BaseVisionProvider,
+    ProviderRateLimitError,
     ProviderExecutionError,
     ProviderNotConfiguredError,
     get_vision_provider,
@@ -49,6 +50,7 @@ async def _execute_analysis(
     settings: Settings,
     provider: BaseVisionProvider,
     vision_provider: str | None = None,
+    image_only: bool = False,
 ) -> AnalysisResultResponse:
     active_provider = _select_provider(provider, settings, vision_provider)
     raw_bytes = await file.read()
@@ -58,6 +60,11 @@ async def _execute_analysis(
         declared_mime=file.content_type,
         settings=settings,
     )
+    if image_only and validated.kind != "image":
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="Medical drawing analysis accepts image files only (JPG, PNG, or WEBP).",
+        )
 
     try:
         result = await run_document_analysis(
@@ -70,6 +77,12 @@ async def _execute_analysis(
         )
         create_analysis_notification(user.user_id, result.analysis_id)
         return result
+    except ProviderRateLimitError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={"error": "rate_limited", "message": str(exc)},
+            headers={"Retry-After": "60"},
+        ) from exc
     except ProviderNotConfiguredError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -92,6 +105,30 @@ async def _execute_analysis(
                 "message": str(exc),
             },
         ) from exc
+
+
+@router.post("/api/analyze/drawing", response_model=AnalysisResultResponse)
+@limiter.limit("20/minute")
+async def analyze_medical_drawing(
+    request: Request,  # noqa: ARG001 - required by SlowAPI limiter
+    file: UploadFile = File(...),
+    language: str = Form("en"),
+    vision_provider: str | None = Form(None),
+    user: AuthenticatedUser = Depends(get_current_user),
+    settings: Settings = Depends(get_settings),
+    provider: BaseVisionProvider = Depends(resolve_vision_provider),
+) -> AnalysisResultResponse:
+    """Analyze a hand-drawn medical image and return a structured, non-diagnostic explanation."""
+    return await _execute_analysis(
+        file,
+        "Medical Drawing",
+        language,
+        user,
+        settings,
+        provider,
+        vision_provider,
+        image_only=True,
+    )
 
 
 @router.post("/api/analyze/auto", response_model=AnalysisResultResponse)

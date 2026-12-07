@@ -8,6 +8,7 @@ from PIL import Image, ImageDraw
 from pydantic import BaseModel
 
 from app.schemas.analysis import (
+    MedicalDrawingExplanation,
     RawExtractedDiagram,
     RawExtractedMedicine,
     RawExtractedTest,
@@ -87,44 +88,80 @@ class MockVisionProvider(BaseVisionProvider):
                 }
             )
 
-        return schema.model_validate(
-            RawVLMExtraction(
-                document_type="mixed",
-                language_detected="English",
-                tests=[
-                    RawExtractedTest(
-                        name="Hemoglobin",
-                        value=9.8,
-                        unit="g/dL",
-                        reference_range=ReferenceRange(lower=12.0, upper=16.0, raw="12-16"),
-                        source_text="Hemoglobin: 9.8 g/dL (Ref: 12 - 16)",
-                        readability="clear",
-                        bbox=[170, 50, 210, 500],
-                    )
-                ],
-                medicines=[
-                    RawExtractedMedicine(
-                        name="Amoxicillin",
-                        dosage="500 mg",
-                        frequency="BD",
-                        duration="5 days",
-                        readability="partial",
-                        source_text="Tab Amoxicillin 500mg BD x 5d",
-                    )
-                ],
-                diagrams=[
-                    RawExtractedDiagram(
-                        diagram_type="anatomical_sketch",
-                        title="Sample Heart Sketch",
-                        labels=["Right Atrium", "Left Ventricle"],
-                        relationships=["Arrow flows to ventricle"],
-                        educational_description="Visible heart chamber diagram labels.",
-                        bbox=[300, 100, 700, 600],
-                    )
-                ],
-                summary="Sample synthetic report and prescription analyzed.",
-            ).model_dump()
+        extraction = RawVLMExtraction(
+            document_type="mixed",
+            language_detected="English",
+            tests=[
+                RawExtractedTest(
+                    name="Hemoglobin",
+                    value=9.8,
+                    unit="g/dL",
+                    reference_range=ReferenceRange(lower=12.0, upper=16.0, raw="12-16"),
+                    source_text="Hemoglobin: 9.8 g/dL (Ref: 12 - 16)",
+                    readability="clear",
+                    bbox=[170, 50, 210, 500],
+                )
+            ],
+            medicines=[
+                RawExtractedMedicine(
+                    name="Amoxicillin",
+                    dosage="500 mg",
+                    frequency="BD",
+                    duration="5 days",
+                    readability="partial",
+                    source_text="Tab Amoxicillin 500mg BD x 5d",
+                )
+            ],
+            diagrams=[
+                RawExtractedDiagram(
+                    diagram_type="anatomical_sketch",
+                    title="Sample Heart Sketch",
+                    labels=["Right Atrium", "Left Ventricle"],
+                    relationships=["Arrow flows to ventricle"],
+                    educational_description="Visible heart chamber diagram labels.",
+                    bbox=[300, 100, 700, 600],
+                )
+            ],
+            summary="Sample synthetic report and prescription analyzed.",
         )
+        if "For this Medical Drawing request" in prompt:
+            extraction.drawing_explanation = MedicalDrawingExplanation(
+                what_is_shown="A simple heart sketch with two visible labels.",
+                possible_condition="A drawing alone cannot confirm a medical condition.",
+                how_it_develops="The drawing does not provide enough information to explain a specific disease process.",
+                symptoms="Symptoms depend on the condition and are not established by this drawing.",
+                patient_next_steps="Ask the treating clinician what the labeled structures mean.",
+                treatment_options="Treatment depends on a clinician's assessment and cannot be selected from this drawing.",
+                simple_summary="This is a labeled heart sketch; it is not a diagnosis.",
+                localized_disclaimer=(
+                    "This AI-generated explanation is for education and does not replace "
+                    "a doctor's diagnosis, advice, or treatment."
+                ),
+                localized_section_titles=[
+                    "What is shown in this picture?",
+                    "Possible condition",
+                    "How the condition develops",
+                    "Possible symptoms",
+                    "What the patient can do",
+                    "Treatment options",
+                    "Simple summary",
+                    "Visible regions",
+                    "Numbered notes for clear parts",
+                    "Details that need confirmation",
+                    "General educational illustration concept",
+                    "Not an illustration of actual anatomy",
+                    "Medical drawing interpretation",
+                    "Visible observations and possible interpretations",
+                ],
+                visible_regions=[
+                    {
+                        "label": "Heart outline",
+                        "explanation": "The drawing appears to outline a heart.",
+                        "confidence": "medium",
+                    }
+                ],
+            )
+        return schema.model_validate(extraction.model_dump())
 
     async def generate_structured_text(
         self,

@@ -2,7 +2,7 @@
 
 from pydantic import BaseModel, Field
 
-from app.schemas.analysis import AnalysisResultResponse
+from app.schemas.analysis import AnalysisResultResponse, MedicalDrawingExplanation
 
 
 class TranslateRequest(BaseModel):
@@ -22,6 +22,7 @@ class TranslateResponse(BaseModel):
     test_explanations: list[str] = Field(default_factory=list)
     medicine_explanations: list[str] = Field(default_factory=list)
     diagram_descriptions: list[str] = Field(default_factory=list)
+    drawing_explanation: MedicalDrawingExplanation | None = None
     translated_complaints: list[str] = Field(default_factory=list)
     translated_advised_tests: list[str] = Field(default_factory=list)
     translated_abbreviation_notes: list[list[str]] = Field(default_factory=list)

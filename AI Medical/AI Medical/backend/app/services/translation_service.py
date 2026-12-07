@@ -5,11 +5,12 @@ import json
 from pydantic import BaseModel, Field
 
 from app.prompts.medical_prompts import GROUNDED_TRANSLATION_PROMPT
-from app.schemas.analysis import AnalysisResultResponse
+from app.schemas.analysis import AnalysisResultResponse, MedicalDrawingExplanation
 from app.schemas.chat import TranslateResponse
 from app.services.safety_service import enforce_safe_output_text
 from app.services.vision_adapter import (
     BaseVisionProvider,
+    ProviderExecutionError,
     ProviderNotConfiguredError,
 )
 
@@ -92,6 +93,7 @@ class _TranslatedPayload(BaseModel):
     test_explanations: list[str] = Field(default_factory=list)
     medicine_explanations: list[str] = Field(default_factory=list)
     diagram_descriptions: list[str] = Field(default_factory=list)
+    drawing_explanation: MedicalDrawingExplanation | None = None
     translated_complaints: list[str] = Field(default_factory=list)
     translated_advised_tests: list[str] = Field(default_factory=list)
     translated_abbreviation_notes: list[list[str]] = Field(default_factory=list)
@@ -133,6 +135,7 @@ def _preserved_response(
         test_explanations=[t.explanation for t in analysis.tests],
         medicine_explanations=[m.explanation for m in analysis.medicines],
         diagram_descriptions=[d.educational_description for d in analysis.diagrams],
+        drawing_explanation=analysis.drawing_explanation,
         translated_complaints=list(analysis.metadata.chief_complaints),
         translated_advised_tests=list(analysis.metadata.advised_tests),
         translated_abbreviation_notes=[list(m.abbreviation_notes) for m in analysis.medicines],
@@ -166,6 +169,11 @@ async def translate_analysis(
         "test_explanations": [t.explanation for t in analysis.tests],
         "medicine_explanations": [m.explanation for m in analysis.medicines],
         "diagram_descriptions": [d.educational_description for d in analysis.diagrams],
+        "drawing_explanation": (
+            analysis.drawing_explanation.model_dump()
+            if analysis.drawing_explanation
+            else None
+        ),
         "chief_complaints": list(analysis.metadata.chief_complaints),
         "advised_tests": list(analysis.metadata.advised_tests),
         "abbreviation_notes": [list(m.abbreviation_notes) for m in analysis.medicines],
@@ -188,6 +196,10 @@ async def translate_analysis(
     )
 
     result = await provider.generate_structured_text(prompt, _TranslatedPayload)
+    if analysis.drawing_explanation and not result.drawing_explanation:
+        raise ProviderExecutionError(
+            "The translation provider did not return the medical drawing explanation."
+        )
 
     return TranslateResponse(
         target_language=lang_name,
@@ -200,6 +212,72 @@ async def translate_analysis(
         diagram_descriptions=[
             enforce_safe_output_text(x) for x in result.diagram_descriptions
         ],
+        drawing_explanation=(
+            result.drawing_explanation.model_copy(
+                update={
+                    "what_is_shown": enforce_safe_output_text(
+                        result.drawing_explanation.what_is_shown
+                    ),
+                    "localized_disclaimer": (
+                        enforce_safe_output_text(
+                            result.drawing_explanation.localized_disclaimer
+                        )
+                        if result.drawing_explanation.localized_disclaimer
+                        else ""
+                    ),
+                    "localized_section_titles": [
+                        enforce_safe_output_text(title)
+                        for title in result.drawing_explanation.localized_section_titles
+                        if title
+                    ],
+                    "possible_condition": enforce_safe_output_text(
+                        result.drawing_explanation.possible_condition
+                    ),
+                    "how_it_develops": enforce_safe_output_text(
+                        result.drawing_explanation.how_it_develops
+                    ),
+                    "symptoms": enforce_safe_output_text(
+                        result.drawing_explanation.symptoms
+                    ),
+                    "patient_next_steps": enforce_safe_output_text(
+                        result.drawing_explanation.patient_next_steps
+                    ),
+                    "treatment_options": enforce_safe_output_text(
+                        result.drawing_explanation.treatment_options
+                    ),
+                    "simple_summary": enforce_safe_output_text(
+                        result.drawing_explanation.simple_summary
+                    ),
+                    "uncertainty_notes": [
+                        enforce_safe_output_text(note)
+                        for note in result.drawing_explanation.uncertainty_notes
+                    ],
+                    "visible_regions": [
+                        region.model_copy(
+                            update={
+                                "label": enforce_safe_output_text(region.label),
+                                "explanation": enforce_safe_output_text(region.explanation),
+                                "uncertainty_note": (
+                                    enforce_safe_output_text(region.uncertainty_note)
+                                    if region.uncertainty_note
+                                    else None
+                                ),
+                            }
+                        )
+                        for region in result.drawing_explanation.visible_regions
+                    ],
+                    "educational_illustration_description": (
+                        enforce_safe_output_text(
+                            result.drawing_explanation.educational_illustration_description
+                        )
+                        if result.drawing_explanation.educational_illustration_description
+                        else None
+                    ),
+                }
+            )
+            if result.drawing_explanation
+            else None
+        ),
         translated_complaints=[
             enforce_safe_output_text(x) for x in result.translated_complaints if x
         ],

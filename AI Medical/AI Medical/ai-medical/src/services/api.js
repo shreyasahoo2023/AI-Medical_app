@@ -236,6 +236,56 @@ export async function synthesizeVoiceSpeech({ text, language = "en", authToken, 
   return res.blob();
 }
 
+export async function synthesizeDrawingSpeech({ text, language = "en", authToken, signal }) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 180000);
+  if (signal) {
+    signal.addEventListener("abort", () => controller.abort(), { once: true });
+  }
+
+  try {
+    const res = await fetch(`${getApiBaseUrl()}/api/voice/drawing-synthesize`, {
+      method: "POST",
+      headers: buildHeaders(authToken, { "Content-Type": "application/json" }),
+      body: JSON.stringify({ text, language }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      let payload = null;
+      try {
+        payload = await res.json();
+      } catch {
+        // The status code is enough to report a safe, generic synthesis error.
+      }
+      const detail = payload?.detail;
+      throw new ApiError({
+        status: res.status,
+        code: detail?.error || "drawing_tts_error",
+        message:
+          detail?.message ||
+          `Multilingual voice generation failed (HTTP ${res.status}).`,
+      });
+    }
+    return await res.blob();
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    if (err?.name === "AbortError") {
+      throw new ApiError({
+        status: 408,
+        code: "drawing_tts_timeout",
+        message: "Multilingual voice generation timed out. Your written explanation is still available.",
+      });
+    }
+    throw new ApiError({
+      status: 0,
+      code: "network_error",
+      message: "Cannot reach the multilingual voice service. Your written explanation is still available.",
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export function fetchHealth(options = {}) {
   return requestJson("/health", { ...options, timeoutMs: 5000 });
 }
@@ -264,6 +314,24 @@ export function analyzeDocument({
   return uploadMultipartWithProgress("/api/analyze/auto", formData, {
     onProgress,
     authToken,
+  });
+}
+
+export function analyzeMedicalDrawing({
+  file,
+  language = "en",
+  visionProvider,
+  onProgress,
+  authToken,
+}) {
+  const formData = new FormData();
+  formData.append("file", file);
+  formData.append("language", language);
+  if (visionProvider) formData.append("vision_provider", visionProvider);
+  return uploadMultipartWithProgress("/api/analyze/drawing", formData, {
+    onProgress,
+    authToken,
+    timeoutMs: 120000,
   });
 }
 
