@@ -122,11 +122,14 @@ class GeminiVisionProvider(BaseVisionProvider):
                 name,
             )
         )
-        if not flash_models:
-            raise ProviderExecutionError(
-                "No currently available Gemini Flash model supports generateContent for this API key."
-            )
-        return [flash_models[0]]
+      if not flash_models:
+    raise ProviderExecutionError(
+        "No currently available Gemini Flash model supports generateContent for this API key."
+    )
+
+# Try available Flash models in priority order.
+# If one returns 404 or is unavailable, the next model will be tried.
+return flash_models
 
     def _build_client(self, api_key: str) -> genai.Client:
         timeout_ms = int(min(self._timeout, 25.0) * 1000)
